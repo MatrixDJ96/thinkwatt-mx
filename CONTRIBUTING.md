@@ -10,9 +10,18 @@ release and the service log, which most problems need.
 
 ## Setting up
 
-The gates need `shellcheck`, `shfmt`, `ruff` and `gettext` on `PATH`, and PyGObject in the
-`python3` found there (`python3-gobject` on Fedora). Run every gate, then prove that the
-linters, the width guard and the locale gate reject bad input:
+The gates need `gettext` and PyGObject in the system `python3` (`python3-gobject` on Fedora).
+`shellcheck`, `shfmt` and `ruff` come from a venv in the repository, pinned in
+`requirements.txt`. Build it from the system interpreter, which sees PyGObject; a `python3`
+from another manager does not:
+
+```bash
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+After a change to `requirements.txt`, run the `pip` line again. Run every gate, then prove that
+the linters, the width guard and the locale gate reject bad input:
 
 ```bash
 scripts/check.sh

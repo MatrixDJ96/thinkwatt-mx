@@ -9,6 +9,9 @@
 /research/fw/smm/work/
 /research/fw/smm/disasm/
 
+# The gates' venv: CONTRIBUTING.md sets it up from requirements.txt.
+/.venv/
+
 # Build output of kmods/build.sh: one tree per kernel release.
 /kmods/[0-9]*/
 

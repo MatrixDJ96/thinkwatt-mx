@@ -9,7 +9,8 @@
 #
 # Exit status: 0 every gate green, 1 one of them is not.
 #
-# It needs shellcheck, shfmt, gettext, ruff and a python3 with PyGObject on PATH.
+# It needs gettext, the system python3 with PyGObject, and the venv .venv that CONTRIBUTING.md
+# sets up, whose shellcheck, shfmt, ruff and python3 it runs.
 
 set -euo pipefail
 
@@ -31,17 +32,11 @@ gate() {
     failures=$((failures + 1))
 }
 
-require() {
-    if ! command -v "$1" > /dev/null; then
-        printf 'FAIL: %s is not installed\n' "$1" >&2
-        exit 1
-    fi
-}
-
-require shellcheck
-require shfmt
-require python3
-require ruff
+if [ ! -x .venv/bin/ruff ]; then
+    printf 'FAIL: .venv/bin/ruff is missing; set up the venv as CONTRIBUTING.md describes\n' >&2
+    exit 1
+fi
+PATH=$HERE/.venv/bin:$PATH
 
 # The tree declares a 100-column limit.
 too_wide() {
@@ -74,14 +69,14 @@ if [ "${1:-}" = --self-test ]; then
         exit 1
     fi
     # The locale gate reads widget/, so it runs on a fresh copy: first as it is, then broken.
-    cp -r widget "$copy/"
+    cp -R widget "$copy/"
     if ! "$copy/widget/build-locale.sh" --check > /dev/null 2>&1; then
         printf 'FAIL: self-test, the locale gate refused the tree catalogues\n' >&2
         exit 1
     fi
     while IFS='|' read -r what file script; do
         rm -rf "$copy/widget"
-        cp -r widget "$copy/"
+        cp -R widget "$copy/"
         sed -i "$script" "$copy/widget/$file"
         if "$copy/widget/build-locale.sh" --check > /dev/null 2>&1; then
             printf 'FAIL: self-test, the locale gate accepted %s\n' "$what" >&2
@@ -98,7 +93,7 @@ EOF
     exit 0
 fi
 
-SKIP=(--exclude-dir=research --exclude-dir=.git)
+SKIP=(--exclude-dir=research --exclude-dir=.git --exclude-dir=.venv)
 mapfile -t SHELL_FILES < <(grep -rls "${SKIP[@]}" '^#!/usr/bin/env bash' . | sort)
 mapfile -t PYTHON_FILES < <(grep -rls "${SKIP[@]}" '^#!/usr/bin/env python3' . | sort)
 

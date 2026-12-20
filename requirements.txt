@@ -1,0 +1,4 @@
+# The gates' tools, pinned so a contributor runs what CI runs (CONTRIBUTING.md).
+ruff==0.17.8
+shellcheck-py==0.12.0.1
+shfmt-py==4.3.0

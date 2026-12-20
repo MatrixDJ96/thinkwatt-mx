@@ -8,6 +8,9 @@ measurement in `docs/` was taken there. The units run installed copies, never th
 ## Build & run
 
 ```bash
+# the gates' venv, once and after each change to requirements.txt
+/usr/bin/python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
 # drivers for the running kernel into kmods/<release>/
 kmods/build.sh
 # copies, units, SELinux rule, policy, applet; no start
@@ -24,8 +27,8 @@ scripts/check.sh --self-test
 - `scripts/install.sh` copies `bin/thinkwatt-mxd`, `bin/thinkwatt-mx-update`, `kmods/swap.sh`
   and every `kmods/<release>/` to `/usr/local/libexec/thinkwatt-mx/`: a change in the tree
   reaches the system only after it and a restart. It always restarts `plasmashell`.
-- `scripts/check.sh` needs `shellcheck`, `shfmt`, `ruff`, `gettext` and a `python3` with
-  PyGObject; CI runs both check commands in a Fedora container on every push and pull request.
+- `scripts/check.sh` needs `gettext` and runs `shellcheck`, `shfmt`, `ruff` and `python3` from
+  `.venv`; CI runs both check commands in a Fedora container on every push and pull request.
 - `busctl` is the service's command line; the interface is `docs/dbus.md`.
 - `sudo systemctl start thinkwatt-mx-update` runs what the applet's update button runs: the
   latest release, or the drivers for a new kernel (`docs/install.md`).
@@ -60,8 +63,9 @@ scripts/check.sh --self-test
   `/usr/local/libexec/thinkwatt-mx/kmods(/.*)?`, the kernel refuses the patched modules:
   `thinkwatt-mx-kmods` fails with `FAIL: <file> refused to load`, `thinkwatt-mx` does not
   start, and no log line names the missing label.
-- Both fan curve gates fail with `No module named 'gi'` when the first `python3` on `PATH`
-  lacks PyGObject: `tests/fan_curve.py` imports the service. Put the system `python3` first.
+- Both fan curve gates fail with `No module named 'gi'` when `.venv` was built from a `python3`
+  without PyGObject, such as a version manager's shim: `tests/fan_curve.py` imports the
+  service. Build it from `/usr/bin/python3`.
 - The QML D-Bus module wraps every value: the applet reads through `plain()` and refreshes with
   `updateAll()`.
 - A QML D-Bus map write crashes `plasmashell` when the property is missing from the service's

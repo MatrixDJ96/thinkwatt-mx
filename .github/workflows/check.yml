@@ -8,9 +8,7 @@ jobs:
   check:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    # The gates' tools as the supported platform ships them: Fedora's ShellCheck, ruff and
-    # xgettext. Fedora retired shfmt, so it comes from its latest GitHub release, which publishes
-    # no checksum file: the binary must report the tag it was downloaded from.
+    # The supported platform's python3 and PyGObject; the gates' tools come from the pinned venv.
     container: fedora:latest
     strategy:
       fail-fast: false
@@ -23,20 +21,13 @@ jobs:
             step: Prove the gates refuse bad input
             args: --self-test
     steps:
-      - name: Install tools
-        run: >-
-          dnf install -y --setopt=install_weak_deps=False
-          ShellCheck ruff python3 python3-gobject gettext
-      - name: Install shfmt
-        run: |
-          tag=$(curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o /dev/null \
-            -w '%{url_effective}' https://github.com/mvdan/sh/releases/latest)
-          tag=${tag##*/}
-          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o /usr/local/bin/shfmt \
-            "https://github.com/mvdan/sh/releases/download/$tag/shfmt_${tag}_linux_amd64"
-          chmod 0755 /usr/local/bin/shfmt
-          test "$(shfmt --version)" = "$tag"
+      - name: Install the system packages
+        run: dnf install -y --setopt=install_weak_deps=False python3 python3-gobject gettext
       - name: Check out
         uses: actions/checkout@v5
+      - name: Set up the venv
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/pip install -r requirements.txt
       - name: ${{ matrix.step }}
         run: scripts/check.sh ${{ matrix.args }}
