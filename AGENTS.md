@@ -73,6 +73,11 @@ scripts/check.sh --self-test
   `(ssv)` and a `DBus.variant`.
 - Inside `fullRepresentation` and `compactRepresentation`, an `Item` property shadows an outer
   id of the same name: no id may be named `state` or `scale`.
+- A restart of `thinkwatt-mx` zeroes `Ceiling`, and so does a profile change away from
+  `performance`; Fn+H back leaves it at 0. Put back the value in force: the last
+  `Ceiling = <n>` line of `journalctl -u thinkwatt-mx`, the applet's `skinTarget`.
+- A hand restart of `plasmashell` (`kquitapp6`, then `systemctl --user start`) can start as
+  the shell still quits and leave the panel down: `scripts/install.sh --applet` restarts it.
 - `tools/tp-bench-power` and `tools/tp-bench-soc` load the machine and lag the desktop; the
   protocol is in `docs/measurements.md`.
 
