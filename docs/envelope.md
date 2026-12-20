@@ -79,7 +79,8 @@ sees, at times that are not known ([`../ROADMAP.md`](../ROADMAP.md)):
 
 - `_Q3E` calls `DSTT` when EC register `MAXP` reads `0`;
 - `_Q40`, a thermal status change, sends one through `DYTC`: the emergency table, 4 or 14,
-  while EC field `TSL1` has any of the bits `0x77` set, and the current mode's table otherwise.
+  while EC field `TSL1` has any of the bits `0x77` set and `CICF` is not `0x0C` (with `CICF` at
+  `0x0C` it sends none), and the current mode's table otherwise.
 
 The patched `amd_pmf` sees every run of `DSTT`, whatever calls it, and counts it in
 `stt_tables` ([`kernel.md`](kernel.md)). The service writes the target again after each table

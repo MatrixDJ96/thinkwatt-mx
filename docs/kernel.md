@@ -19,13 +19,13 @@ DSDT sends the table.
 
 The patch adds five attributes to `/sys/bus/platform/devices/AMDI0102:00/`:
 
-| attribute           | access | content                                                                             |
-| ------------------- | ------ | ----------------------------------------------------------------------------------- |
-| `stt_skin_temp_apu` | rw     | skin target override in whole °C, `0` for none                                      |
-| `power_limits`      | ro     | `spl`, `fppt`, `sppt`, `sppt_apu_only`, `stt_min` in mW; `stt_apu`, `stt_hs2` in °C |
-| `metrics`           | ro     | skin, core, GPU and SoC temperatures; APU and socket power; STAPM limit             |
-| `stt_tables`        | ro     | BIOS STT tables sent since the driver loaded; each one notifies the file's readers  |
-| `fn_key`            | ro     | Fn key presses since the driver loaded and the last key, `H`, `M` or `L`; notified  |
+| attribute           | access | content                                                                                    |
+| ------------------- | ------ | ------------------------------------------------------------------------------------------ |
+| `stt_skin_temp_apu` | rw     | skin target override in whole °C, `0` for none                                             |
+| `power_limits`      | ro     | `spl`, `fppt`, `sppt`, `sppt_apu_only`, `stt_min` in mW; `stt_apu`, `stt_hs2` in °C        |
+| `metrics`           | ro     | skin, core, GPU, SoC temperatures; APU, socket, average socket power; STAPM limit; counter |
+| `stt_tables`        | ro     | BIOS STT tables sent since the driver loaded; each one notifies the file's readers         |
+| `fn_key`            | ro     | Fn key presses since the driver loaded and the last key, `H`, `M` or `L`; notified         |
 
 A non-zero write to `stt_skin_temp_apu` is sent to the SMU at once. The driver sends it again
 after its own notification to the BIOS on every profile and power-source change, so the table

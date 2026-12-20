@@ -28,7 +28,8 @@ uefi-firmware-parser -b -e -o out firmware.bin
 the capsule header comes before the first firmware volume.
 
 The extraction goes to `research/fw/out/`, 2776 files. `scan_smi.py` and `scan_nvs.py` read
-that tree. Git ignores all of these files.
+that tree; `parse_depex.py` decodes the dependency expression of a module's depex section. Git
+ignores all of these files.
 
 ## Lap mode is a software flag
 
