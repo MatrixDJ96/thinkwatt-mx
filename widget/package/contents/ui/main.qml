@@ -540,8 +540,9 @@ PlasmoidItem {
     compactRepresentation: MouseArea {
         // In a panel the applet is sized from these; the system tray ignores them and hands out a
         // square icon cell instead, which is why this applet lives in the panel. The width is
-        // that of the widest reading, so a digit more or less never shoves the neighbours; the
-        // warning icon's slot exists only while it shows, a centred row spreads an empty one.
+        // that of the widest reading, so a digit more or less never shoves the neighbours, or that
+        // of the missing mark while no service answers; the warning icon's slot exists only while
+        // it shows, a centred row spreads an empty one.
         Layout.minimumWidth: widest.width + Kirigami.Units.smallSpacing * 2 + (badge.visible
             ? badge.implicitWidth + Kirigami.Units.smallSpacing : 0)
         Layout.preferredWidth: Layout.minimumWidth
@@ -550,7 +551,7 @@ PlasmoidItem {
             id: widest
 
             font: panelLabel.font
-            text: root.panelText(true, false)
+            text: root.answered ? root.panelText(true, false) : root.missing
         }
 
         onClicked: root.expanded = !root.expanded
