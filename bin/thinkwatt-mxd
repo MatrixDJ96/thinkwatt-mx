@@ -1,44 +1,13 @@
 #!/usr/bin/env python3
-"""The power envelope of the ThinkPad L14 Gen 6 AMD as one service on the system bus: the raised
-skin-temperature target, the fan curve, the CPU and GPU modes, the DYTC lap mode cleared.
+"""The ThinkWatt MX service: it holds the raised skin-temperature target, runs the fan curve,
+sets the CPU and GPU modes and clears the DYTC lap mode, behind one name on the system bus.
 
 Usage: started by thinkwatt-mx.service, as root
 
 Exit status: 0 stopped by SIGTERM, 1 a prerequisite is missing or the bus name was lost.
 
-One process, one GLib main loop, no thread. The name is io.github.matrixdj96.ThinkwattMX, the
-object /io/github/matrixdj96/ThinkwattMX, the interface the same as the name: four writable
-properties (Ceiling, FanLevel, CpuMode, GpuMode), three read-only ones (Profile, LapMode,
-Version), three methods that read sysfs on demand (ReadFigures, ReadLimits, ReadMetrics). Every
-property write is authorised by polkit, action io.github.matrixdj96.ThinkwattMX.set, checked
-against the caller's bus name; reads ask nothing.
-
-The target and lap mode are attributes of the patched drivers of docs/kernel.md, the GPU level
-amdgpu's own: nothing here reaches the SMU but through the kernel's drivers. The target goes to
-amd_pmf's stt_skin_temp_apu, which sends it on the driver's own mailbox; 0 there puts the firmware's
-table back. Ceiling lives in this process: it dies with it and with the reboot, is refused under any
-profile but performance, is zeroed when the profile leaves performance, and is written again after
-every kernel event that may have pushed the firmware's table over it: a profile change, the lap mode
-flip, a power-source or battery uevent, and every table the patched amd_pmf counts in stt_tables,
-which sees the ones no event announces. Lap mode is cleared by writing 0 to dytc_lapmode; the EC
-keeps its own opinion, so the clear is a remedy re-issued on every event, and the target follows the
-flip.
-
-The events come from inotify (Gio file monitors, no sysfs file held open: tuned-ppd takes a profile
-change for the kernel's only when nobody has platform_profile open) and from the kernel uevent
-socket. The patched amd_pmf takes Fn+H, Fn+M and Fn+L from the firmware and counts them in fn_key;
-the service asks tuned-ppd for the profile each sets, as the applet does. A profile event is read
-once the burst is over: each change notifies twice, one per handler, and reading inside the burst
-opens the file at the moment tuned-ppd is deciding whether the change came from the kernel, which
-makes it read the value the handlers have not yet replaced and set that back.
-
-The fan is the one timer: Tctl sampled from k10temp every second, a decision on the peak of
-three samples, up at once and down with two degrees of hysteresis, the driver's fan watchdog
-re-armed at 120 s at every decision so a hung loop hands the fan back to the EC, except at
-level 7, which the driver keeps as its emergency level. FanLevel picks what the loop writes:
-`curve` the curve, a fixed level that level, overridden by full speed from 90 C until Tctl is
-back under 85 C, `auto` hands the fan to the EC and the loop idles. This is the only writer of
-/proc/acpi/ibm/fan.
+The interface is in docs/dbus.md, the fan loop in docs/fan.md, the target in docs/envelope.md,
+the lap mode in docs/lapmode.md.
 """
 
 import glob
@@ -53,6 +22,8 @@ import gi
 gi.require_version("Gio", "2.0")
 gi.require_version("GLibUnix", "2.0")
 from gi.repository import Gio, GLib, GLibUnix  # noqa: E402
+
+# --- D-Bus names ---
 
 BUS_NAME = "io.github.matrixdj96.ThinkwattMX"
 OBJECT_PATH = "/io/github/matrixdj96/ThinkwattMX"
@@ -88,6 +59,8 @@ INTROSPECTION = f"""
 </node>
 """
 
+# --- Kernel files ---
+
 LAPMODE = "/sys/devices/platform/thinkpad_acpi/dytc_lapmode"
 MODEL = "/sys/class/dmi/id/product_family"
 PLATFORM_PROFILE = "/sys/firmware/acpi/platform_profile"
@@ -95,23 +68,29 @@ PMF = "/sys/bus/platform/devices/AMDI0102:00"
 SKIN_TARGET = f"{PMF}/stt_skin_temp_apu"
 STT_TABLES = f"{PMF}/stt_tables"
 FN_KEY = f"{PMF}/fn_key"
-# tuned-ppd's names, not the platform's: low-power is its power-saver.
-FN_PROFILES = {"H": "performance", "M": "balanced", "L": "power-saver"}
 CPUFREQ = "/sys/devices/system/cpu/cpu*/cpufreq"
 CPU0 = "/sys/devices/system/cpu/cpu0/cpufreq"
 DRM = "/sys/class/drm/card*/device"
 HWMON = "/sys/class/hwmon/hwmon*"
+# The service is the only writer of this file.
 FAN = "/proc/acpi/ibm/fan"
+# linux/netlink.h; the socket module does not name it. Group 1 is the kernel's own broadcast.
+NETLINK_KOBJECT_UEVENT = 15
+
+# --- Accepted values ---
+
 # The stock target is 37; above 60 the skin outruns the governor and the loop is open.
 CEILING_RANGE = range(37, 61)
 # `auto` is the EC's own control, `curve` the loop's.
 FAN_LEVELS = ("curve", "auto", "max", *"01234567")
 CPU_MODES = ("performance", "balanced", "powersave")
 GPU_MODES = ("auto", "low", "high")
+# tuned-ppd's names, not the platform's: low-power is its power-saver.
+FN_PROFILES = {"H": "performance", "M": "balanced", "L": "power-saver"}
 # Milliseconds of quiet after a platform_profile notification before the file is read.
 PROFILE_SETTLE = 500
-# linux/netlink.h; the socket module does not name it. Group 1 is the kernel's own broadcast.
-NETLINK_KOBJECT_UEVENT = 15
+
+# --- Fan curve ---
 
 FULL_SPEED = "full-speed"
 # Where full-speed sits when levels compare: above 7.
@@ -120,14 +99,15 @@ HYSTERESIS = 2
 # A forced level 0..7 gives way to full speed from FLOOR, and comes back below FLOOR_RELEASE.
 FLOOR = 90
 FLOOR_RELEASE = 85
+# Seconds; at every decision the driver's watchdog is re-armed with this.
 WATCHDOG = 120
 SAMPLES = 3
-# Measured rpm per level: 0, 2070, 2310, 2489, 2684, 2840, 3092, 3246, then 4838 for
-# full-speed, the EC's disengaged mode. The regulated levels are 154 to 252 rpm apart, so three or
-# four degrees each spreads them over the band the machine actually works in; the one step that
-# moves real air is the last, and it lands at 80 C, where a sustained 33 W settles.
+# (Tctl threshold, level), hottest first. Levels 1..7 differ little in rpm, so they are spread
+# three or four degrees apart over the band the machine works in.
 CURVE = ((80, FULL_SPEED), (77, "7"), (74, "6"), (71, "5"), (68, "4"), (65, "3"), (62, "2"),
          (58, "1"))
+
+# --- Helpers ---
 
 
 class Refused(Exception):
@@ -147,6 +127,10 @@ def read_attribute(path):
         return handle.read().strip()
 
 
+def read_int(path):
+    return int(read_attribute(path))
+
+
 def write_attribute(path, value):
     with open(path, "w") as handle:
         handle.write(f"{value}\n")
@@ -157,6 +141,9 @@ def hwmon_path(wanted):
         if read_attribute(f"{path}/name") == wanted:
             return path
     return None
+
+
+# --- Fan decision ---
 
 
 def curve_level(t):
@@ -181,57 +168,73 @@ def rank(level):
     return int(level)
 
 
-# The level to write at Tctl t, or None to keep the current one. Rising is immediate: a fan that
-# lags a climbing Tctl is the failure that matters. Falling goes to the level the curve asks for
-# when handed HYSTERESIS degrees of grace, so the fan settles one band above the edge it crossed
-# and the next degree up does not raise it again. A forced level passes on its own, because
-# `wanted` then ignores the temperature it is handed.
+# The level to write at Tctl t, or None to keep the current one. It rises at once, since a fan
+# that lags a climbing Tctl is the failure that matters; it falls to the level the curve gives
+# HYSTERESIS degrees higher, so the next degree up does not raise it again.
 def decide(forced, t, current):
     if forced.isdigit() and t >= (FLOOR_RELEASE if current == FULL_SPEED else FLOOR):
         return None if current == FULL_SPEED else FULL_SPEED
     up = wanted(forced, t)
+
     if current is None or rank(up) > rank(current):
         return up
+
     down = wanted(forced, t + HYSTERESIS)
+
     if rank(down) < rank(current):
         return down
+
     return None
 
 
-# The line to log for a power_supply uevent of the adapter or the battery, None otherwise. The
-# battery one matters because the EC's _Q4B pushes the STT table on every battery change.
+# --- Kernel data parsing ---
+
+
+# The line to log for a power_supply uevent of the adapter or the battery, None otherwise.
 def power_change(message):
     fields = message.split(b"\0")
     values = dict(field.decode(errors="replace").split("=", 1) for field in fields if b"=" in field)
+
     if values.get("SUBSYSTEM") != "power_supply":
         return None
+
     name = values.get("POWER_SUPPLY_NAME")
+
     if name == "AC":
         return "power: AC" if values.get("POWER_SUPPLY_ONLINE") == "1" else "power: battery"
+
     if name == "BAT0":
         return f"battery: {values.get('POWER_SUPPLY_STATUS', '?')}"
+
     return None
 
 
-# `key=value` words, the form of amd_pmf's power_limits and metrics, as a{sv}: integers as
-# int32, anything with a point as double.
+# amd_pmf's `key=value` words as a{sv}: integers as int32, anything with a point as double.
 def parse_words(text):
     out = {}
+
     for word in text.split():
         key, value = word.split("=", 1)
+
         if "." in value:
             out[key] = GLib.Variant("d", float(value))
         else:
             out[key] = GLib.Variant("i", int(value))
+
     return out
 
 
+# --- Service ---
+
+
 class Service:
+    # --- Startup ---
+
     def __init__(self, connection):
         self.connection = connection
         self.ceiling = 0
-        # Whether the driver holds our target now: released under another profile, on a stop,
-        # and when the ceiling closes.
+
+        # Whether the driver holds our target now.
         self.holding = False
         self.fan_level = "curve"
         self.profile = read_attribute(PLATFORM_PROFILE)
@@ -246,44 +249,63 @@ class Service:
         self.k10temp = hwmon_path("k10temp")
         self.amdgpu = hwmon_path("amdgpu")
         self.drm = os.path.dirname(glob.glob(f"{DRM}/gpu_busy_percent")[0])
-        self.monitors = []
-        for path, handler in ((LAPMODE, self.on_lapmode), (PLATFORM_PROFILE, self.on_profile),
-                              (STT_TABLES, self.on_stt_tables), (FN_KEY, self.on_fn_key)):
-            monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE, None)
-            monitor.connect("changed", handler)
-            self.monitors.append(monitor)
-        self.uevents = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_KOBJECT_UEVENT)
-        self.uevents.bind((0, 1))
-        # A charger burst is several uevents at once; the default buffer drops the tail.
-        self.uevents.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
-        GLib.io_add_watch(self.uevents.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.on_uevent)
+
+        # Kept: a monitor nobody references stops watching.
+        self.monitors = self.watch_files()
+        self.uevents = self.open_uevents()
+
         GLib.timeout_add_seconds(1, self.fan_tick)
         info = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
         connection.register_object_with_closures2(OBJECT_PATH, info, self.on_method_call, None,
                                                   None)
+
         # A lap mode already in force announces nothing: it is read once, here.
         self.on_lapmode()
         log(f"lap mode {int(self.lapmode)}, profile {self.profile}")
 
-    # Sysfs writes -------------------------------------------------------------------------
+    # Inotify through Gio, so no sysfs file is held open.
+    def watch_files(self):
+        monitors = []
 
-    # Writes the target, or 0 to hand the table back; the driver answers at once on its mailbox.
+        for path, handler in ((LAPMODE, self.on_lapmode), (PLATFORM_PROFILE, self.on_profile),
+                              (STT_TABLES, self.on_stt_tables), (FN_KEY, self.on_fn_key)):
+            monitor = Gio.File.new_for_path(path).monitor_file(Gio.FileMonitorFlags.NONE, None)
+            monitor.connect("changed", handler)
+            monitors.append(monitor)
+
+        return monitors
+
+    def open_uevents(self):
+        uevents = socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_KOBJECT_UEVENT)
+        uevents.bind((0, 1))
+
+        # A charger burst is several uevents at once; the default buffer drops the tail.
+        uevents.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+        GLib.io_add_watch(uevents.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self.on_uevent)
+
+        return uevents
+
+    # --- Sysfs writes ---
+
+    # The target, or 0 to hand the firmware's table back.
     def write_target(self, target):
         try:
             write_attribute(SKIN_TARGET, target)
         except OSError as error:
             log(f"FAIL: {SKIN_TARGET} <- {target}: {error.strerror}")
             return False
+
         self.holding = bool(target)
         log(f"target {target} written" if target else "target released")
+
         return True
 
     def release_target(self):
         if self.holding:
             self.write_target(0)
 
-    # A kernel event: the firmware may have pushed its table, and an open ceiling is written
-    # again. Not while a lap mode clear is in flight: its flip lands here once the table stands.
+    # After a kernel event the firmware may have sent its table: an open ceiling goes back on.
+    # Not in lap mode: the clear's flip back to 0 lands here once the table stands.
     def push_ceiling(self):
         if self.ceiling and self.profile == "performance" and not self.lapmode:
             self.write_target(self.ceiling)
@@ -294,81 +316,99 @@ class Service:
         except OSError as error:
             log(f"FAIL: {FAN} <- {command}: {error.strerror}")
             return False
+
         return True
 
     def write_cpufreq(self, name, value):
         for path in glob.glob(f"{CPUFREQ}/{name}"):
             write_attribute(path, value)
 
-    # Events ---------------------------------------------------------------------------------
+    # --- Kernel events ---
 
     def announce(self, changed):
         if not changed:
             return
+
         self.connection.emit_signal(None, OBJECT_PATH, PROPERTIES, "PropertiesChanged",
                                     GLib.Variant("(sa{sv}as)", (INTERFACE, changed, [])))
 
-    # One flip of dytc_lapmode raises several inotify events, the clear written here among
-    # them: only a change of the value is acted on, so each flip costs one target write.
+    # A flip is a burst of notifications, our own clear among them: act on a new value only.
     def on_lapmode(self, *_):
         lapmode = read_attribute(LAPMODE) == "1"
+
         if lapmode == self.lapmode:
             return
+
         self.lapmode = lapmode
         self.announce({"LapMode": GLib.Variant("b", lapmode)})
+
         if lapmode:
             log("lap mode 1: clearing")
+
             try:
                 write_attribute(LAPMODE, 0)
             except OSError as error:
                 log(f"FAIL: {LAPMODE} <- 0: {error.strerror}")
+
             return
         log("lap mode 0")
         self.push_ceiling()
 
-    # GLib follows every burst with a CHANGES_DONE_HINT two seconds on: a second read for nothing.
+    # A change notifies twice, once per handler, and tuned-ppd restores the old profile if the
+    # file is read inside the burst: the read waits for PROFILE_SETTLE of quiet.
     def on_profile(self, _monitor, _file, _other, event):
         if event != Gio.FileMonitorEvent.CHANGED:
             return
+
         if self.profile_timer is not None:
             GLib.source_remove(self.profile_timer)
+
         self.profile_timer = GLib.timeout_add(PROFILE_SETTLE, self.read_profile)
 
     def read_profile(self):
         self.profile_timer = None
         profile = read_attribute(PLATFORM_PROFILE)
         changed = {}
+
         if profile != self.profile:
             log(f"profile: {profile}")
             self.profile = profile
             changed["Profile"] = GLib.Variant("s", profile)
+
         if self.ceiling and profile != "performance":
             log("profile left performance: ceiling closed")
             self.release_target()
             self.ceiling = 0
             changed["Ceiling"] = GLib.Variant("u", 0)
+
         self.announce(changed)
         self.push_ceiling()
+
         return False
 
-    # The firmware sent an STT table, maybe from an EC query that raises no event (_Q3E, _Q40). Each
-    # notification raises several inotify events: only a new count is acted on.
+    # Counts every table the firmware sent, the ones no event announces included.
     def on_stt_tables(self, *_):
         tables = read_attribute(STT_TABLES)
+
         if tables == self.stt_tables:
             return
+
         self.stt_tables = tables
         log(f"firmware table {tables}")
         self.push_ceiling()
 
+    # amd_pmf counts the Fn+H/M/L presses; tuned-ppd is asked for the key's profile.
     def on_fn_key(self, *_):
         presses, key = read_attribute(FN_KEY).split()
+
         if presses == self.fn_presses:
             return
+
         self.fn_presses = presses
         profile = FN_PROFILES[key]
         log(f"Fn+{key}: {profile}")
         request = (PPD, "ActiveProfile", GLib.Variant("s", profile))
+
         self.connection.call(PPD, PPD_PATH, PROPERTIES, "Set", GLib.Variant("(ssv)", request), None,
                              Gio.DBusCallFlags.NONE, -1, None, self.on_profile_set, profile)
 
@@ -378,20 +418,24 @@ class Service:
         except GLib.Error as error:
             log(f"FAIL: {PPD} ActiveProfile <- {profile}: {error.message}")
 
-    # A callback that raises is removed by GLib for good: every read here is guarded.
+    # GLib removes a callback that raises for good, so the read is guarded.
     def on_uevent(self, *_):
         try:
             change = power_change(self.uevents.recv(8192))
         except OSError as error:
             log(f"FAIL: uevent socket: {error.strerror}")
             return True
+
         if change is not None:
             log(change)
             self.push_ceiling()
+
         return True
 
-    # Tctl swings by more than a level's width between consecutive reads, so the level follows
-    # the peak of the window: a spike must not be averaged away and a lull must not drop the fan.
+    # --- Fan loop ---
+
+    # Tctl swings by more than a level's width between reads, so the level follows the peak of
+    # SAMPLES reads: a spike is not averaged away and a lull does not drop the fan.
     def fan_tick(self):
         if self.fan_level == "auto":
             if self.level != "auto" and self.write_fan("level auto") \
@@ -399,38 +443,50 @@ class Service:
                 self.level = "auto"
                 self.samples = []
                 log("fan handed to the EC")
+
             return True
+
         if self.level == "auto":
             self.level = None
+
         try:
-            tctl = int(read_attribute(f"{self.k10temp}/temp1_input"))
+            tctl = read_int(f"{self.k10temp}/temp1_input")
         except (OSError, ValueError) as error:
             log(f"FAIL: k10temp: {error}")
             return True
+
         self.samples.append(round(tctl / 1000))
+
         if len(self.samples) < SAMPLES:
             return True
+
         t = max(self.samples)
         self.samples = []
         level = decide(self.fan_level, t, self.level)
+
         if level is not None and self.write_fan(f"level {level}"):
             self.level = level
             floor = self.fan_level.isdigit() and level == FULL_SPEED
             log(f"Tctl {t} C -> level {level}" + (" (thermal floor)" if floor else ""))
+
         self.write_fan(f"watchdog {WATCHDOG}")
         return True
 
-    # Properties -----------------------------------------------------------------------------
+    # --- Properties ---
 
     def cpu_mode(self):
         governor = read_attribute(f"{CPU0}/scaling_governor")
         epp = read_attribute(f"{CPU0}/energy_performance_preference")
+
         if governor == "performance":
             return "performance"
+
         if governor == "powersave" and epp == "balance_performance":
             return "balanced"
+
         if governor == "powersave" and epp == "power":
             return "powersave"
+
         return f"{governor}/{epp}"
 
     def gpu_mode(self):
@@ -451,31 +507,37 @@ class Service:
         if value != 0 and value not in CEILING_RANGE:
             raise Refused(ERROR_INVALID_VALUE, f"Ceiling must be 0 or {CEILING_RANGE.start}.."
                           f"{CEILING_RANGE[-1]}, not {value}")
+
         if value and self.profile != "performance":
             raise Refused(ERROR_PROFILE,
                           f"Ceiling needs the performance profile, not {self.profile}")
+
         if value and not self.lapmode and not self.write_target(value):
             raise Refused(ERROR_FAILED, f"{SKIN_TARGET} refused {value}")
+
         if not value and self.holding and not self.write_target(0):
             raise Refused(ERROR_FAILED, f"{SKIN_TARGET} refused the release")
+
         self.ceiling = value
 
     def set_fan_level(self, value):
         if value not in FAN_LEVELS:
             raise Refused(ERROR_INVALID_VALUE,
                           f"FanLevel must be curve, auto, max or 0..7, not {value}")
+
         self.fan_level = value
 
-    # The governor goes first: the kernel refuses a preference written under `performance`. Only
-    # the powersave governor, the normal one and not a slow one, leaves the preference free to
-    # say how hard the firmware pushes.
+    # The governor goes first: the kernel refuses a preference written under `performance`.
+    # amd-pstate's powersave governor is not a slow one: it leaves the firmware to the preference.
     def set_cpu_mode(self, value):
         if value not in CPU_MODES:
             raise Refused(ERROR_INVALID_VALUE,
                           f"CpuMode must be performance, balanced or powersave, not {value}")
+
         if value == "performance":
             self.write_cpufreq("scaling_governor", "performance")
             return
+
         self.write_cpufreq("scaling_governor", "powersave")
         self.write_cpufreq("energy_performance_preference",
                            "balance_performance" if value == "balanced" else "power")
@@ -483,62 +545,69 @@ class Service:
     def set_gpu_mode(self, value):
         if value not in GPU_MODES:
             raise Refused(ERROR_INVALID_VALUE, f"GpuMode must be auto, low or high, not {value}")
+
         write_attribute(f"{self.drm}/power_dpm_force_performance_level", value)
 
     def set_property(self, name, value):
         # GDBus has already refused a name, a type or an access the introspection denies.
         setter = {"Ceiling": self.set_ceiling, "FanLevel": self.set_fan_level,
                   "CpuMode": self.set_cpu_mode, "GpuMode": self.set_gpu_mode}[name]
+
         setter(value)
         log(f"{name} = {value}")
         self.announce({name: self.properties()[name]})
 
-    # Methods --------------------------------------------------------------------------------
+    # --- Methods ---
 
-    # CPU load is a difference, so the previous jiffy counters are kept between two calls; the
-    # first call has nothing to subtract and its figures carry no cpu_busy key.
+    # CPU load is the difference of the jiffy counters between two calls: None on the first.
     def cpu_busy(self):
         with open("/proc/stat") as handle:
             fields = [int(field) for field in handle.readline().split()[1:]]
+
         total = sum(fields)
         busy = total - fields[3] - fields[4]
+
         previous = self.cpu_snapshot
         self.cpu_snapshot = (busy, total)
+
         if previous is None or total <= previous[1]:
             return None
+
         return round(100 * (busy - previous[0]) / (total - previous[1]))
 
     def read_figures(self):
-        freqs = [int(read_attribute(path)) for path in glob.glob(f"{CPUFREQ}/scaling_cur_freq")]
+        freqs = [read_int(path) for path in glob.glob(f"{CPUFREQ}/scaling_cur_freq")]
         fan = dict(line.split(":", 1) for line in read_attribute(FAN).splitlines())
+
         figures = {
-            "tctl": GLib.Variant("d", int(read_attribute(f"{self.k10temp}/temp1_input")) / 1000),
+            "tctl": GLib.Variant("d", read_int(f"{self.k10temp}/temp1_input") / 1000),
             "freq": GLib.Variant("u", round(sum(freqs) / len(freqs) / 1000)),
             "cores": GLib.Variant("u", len(freqs)),
             "model": GLib.Variant("s", self.model),
-            "gpu_temp": GLib.Variant("d", int(read_attribute(f"{self.amdgpu}/temp1_input")) / 1000),
-            "gpu_freq": GLib.Variant(
-                "u", int(read_attribute(f"{self.amdgpu}/freq1_input")) // 10**6),
-            "gpu_busy": GLib.Variant("u", int(read_attribute(f"{self.drm}/gpu_busy_percent"))),
-            "soc_power": GLib.Variant(
-                "d", int(read_attribute(f"{self.amdgpu}/power1_average")) / 10**6),
+            "gpu_temp": GLib.Variant("d", read_int(f"{self.amdgpu}/temp1_input") / 1000),
+            "gpu_freq": GLib.Variant("u", read_int(f"{self.amdgpu}/freq1_input") // 10**6),
+            "gpu_busy": GLib.Variant("u", read_int(f"{self.drm}/gpu_busy_percent")),
+            "soc_power": GLib.Variant("d", read_int(f"{self.amdgpu}/power1_average") / 10**6),
             "fan_level": GLib.Variant("s", fan["level"].strip()),
             "governor": GLib.Variant("s", read_attribute(f"{CPU0}/scaling_governor")),
             "epp": GLib.Variant("s", read_attribute(f"{CPU0}/energy_performance_preference")),
         }
+
         busy = self.cpu_busy()
         if busy is not None:
             figures["cpu_busy"] = GLib.Variant("u", busy)
+
         # The EC answers 65535 while a level change is in flight: a sentinel, not a reading.
         rpm = int(fan["speed"])
         if rpm != 65535:
             figures["fan_rpm"] = GLib.Variant("u", rpm)
+
         return figures
 
-    # The bus ----------------------------------------------------------------------------------
+    # --- Bus calls ---
 
-    # A sysfs read that fails is the caller's error, never a call left hanging: GLib drops
-    # the exception and the client waits out its timeout.
+    # A failed read becomes the caller's error: if GLib dropped the exception, the call would
+    # hang until the client's timeout.
     def on_method_call(self, connection, sender, _path, interface, method, parameters,
                        invocation):
         try:
@@ -560,13 +629,14 @@ class Service:
             readers = {"ReadFigures": self.read_figures,
                        "ReadLimits": lambda: parse_words(read_attribute(f"{PMF}/power_limits")),
                        "ReadMetrics": lambda: parse_words(read_attribute(f"{PMF}/metrics"))}
+
             # GDBus answers UnknownMethod itself, against the introspection, before this runs.
             invocation.return_value(GLib.Variant("(a{sv})", (readers[method](),)))
 
-    # Every write goes to polkit first, with the caller's bus name as the subject; the answer
-    # comes back on the main loop and the write happens there.
+    # polkit checks the caller's bus name; the write happens in on_authorized, on its answer.
     def authorize(self, sender, invocation, name, value):
         subject = ("system-bus-name", {"name": GLib.Variant("s", sender)})
+
         self.connection.call(POLKIT, POLKIT_PATH, POLKIT_AUTHORITY, "CheckAuthorization",
                              GLib.Variant("((sa{sv})sa{ss}us)", (subject, ACTION, {}, 1, "")),
                              GLib.VariantType("((bba{ss}))"), Gio.DBusCallFlags.NONE, -1, None,
@@ -574,16 +644,19 @@ class Service:
 
     def on_authorized(self, connection, result, data):
         sender, invocation, name, value = data
+
         try:
             authorized = connection.call_finish(result).unpack()[0][0]
         except GLib.Error as error:
             log(f"FAIL: polkit: {error.message}")
             invocation.return_dbus_error(ERROR_NOT_AUTHORIZED, error.message)
             return
+
         if not authorized:
             log(f"refused: {sender} is not authorized for {ACTION}")
             invocation.return_dbus_error(ERROR_NOT_AUTHORIZED, f"{sender} is not authorized")
             return
+
         try:
             self.set_property(name, value)
         except Refused as refusal:
@@ -594,43 +667,64 @@ class Service:
             log(f"FAIL: {name} = {value}: {error.strerror}")
             invocation.return_dbus_error(ERROR_FAILED, f"{name}: {error.strerror}")
             return
+
         invocation.return_value(None)
+
+    # --- Stop ---
 
     def release(self):
         self.release_target()
         self.write_fan("level auto")
         self.write_fan("watchdog 0")
+
         log("stopped: ceiling closed, fan handed to the EC")
 
 
-def main():
+# --- Main ---
+
+
+# Logs the first missing prerequisite and returns False, or returns True.
+def prerequisites_met():
     if os.geteuid() != 0:
         log("FAIL: root required")
-        return 1
+        return False
+
     # Root passes os.access whatever the mode: a stock driver shows in the owner's write bit.
     for path in (SKIN_TARGET, LAPMODE):
         try:
             writable = os.stat(path).st_mode & stat.S_IWUSR
         except OSError:
             writable = 0
+
         if not writable:
             log(f"FAIL: {path} is not writable: the patched drivers are not loaded "
                 "(thinkwatt-mx-kmods)")
-            return 1
+            return False
+
     try:
         fan = read_attribute(FAN)
     except OSError as error:
         log(f"FAIL: {FAN}: {error.strerror}: thinkpad_acpi is not loaded")
-        return 1
+        return False
+
     if "commands" not in fan:
         log("FAIL: fan control is off: kernel argument thinkpad_acpi.fan_control=1 missing")
-        return 1
+        return False
+
     for name in ("k10temp", "amdgpu"):
         if hwmon_path(name) is None:
             log(f"FAIL: no {name} hwmon")
-            return 1
+            return False
+
     if not glob.glob(f"{DRM}/gpu_busy_percent"):
         log(f"FAIL: no {DRM}/gpu_busy_percent: amdgpu is not up")
+        return False
+
+    return True
+
+
+def main():
+    if not prerequisites_met():
         return 1
 
     loop = GLib.MainLoop()
@@ -639,6 +733,7 @@ def main():
 
     def on_bus_acquired(connection, _name):
         nonlocal service, lost
+
         try:
             service = Service(connection)
         except (OSError, ValueError, IndexError) as error:
@@ -654,13 +749,16 @@ def main():
 
     for signum in (signal.SIGTERM, signal.SIGINT):
         GLibUnix.signal_add(GLib.PRIORITY_HIGH, signum, loop.quit)
+
     Gio.bus_own_name(Gio.BusType.SYSTEM, BUS_NAME, Gio.BusNameOwnerFlags.NONE, on_bus_acquired,
                      lambda *_: log("listening"), on_name_lost)
+
     try:
         loop.run()
     finally:
         if service is not None:
             service.release()
+
     return 1 if lost else 0
 
 

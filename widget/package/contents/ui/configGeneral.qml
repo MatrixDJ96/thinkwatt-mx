@@ -1,6 +1,5 @@
-// Configuration page: what the panel shows and in which order and colours, what the popup
-// shows, how often, and the target performance+ applies. The page is a SimpleKCM because
-// Plasma's config dialog sets a title on whatever it loads.
+// The applet's settings page: the refresh interval, the panel's readings with their order,
+// colours and separator, the popup's sections, and the skin target of performance+.
 import QtQml.Models
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -10,8 +9,11 @@ import QtQuick.Layouts
 import org.kde.kcmutils as KCM
 import org.kde.kirigami as Kirigami
 
+// A SimpleKCM because Plasma's config dialog sets a title on whatever it loads.
 KCM.SimpleKCM {
     id: page
+
+    // --- Configuration keys ---
 
     property alias cfg_interval: intervalBox.value
     property var cfg_panelItems
@@ -33,6 +35,8 @@ KCM.SimpleKCM {
     property bool cfg_showGpuDefault: true
     property bool cfg_showSelectorsDefault: true
     property int cfg_skinTargetDefault: 47
+
+    // --- Readings and profiles ---
 
     // Every reading the panel can show, grouped as the page lays them out.
     readonly property var groups: [
@@ -77,6 +81,16 @@ KCM.SimpleKCM {
             "profile": "performance+"
         })
 
+    // Each profile's skin target; the first three are the firmware's, drawn as marks.
+    readonly property var profileDefaults: [
+        {"name": "low-power", "value": 28},
+        {"name": "balanced", "value": 31},
+        {"name": "performance", "value": 37},
+        {"name": "performance+", "value": 47}
+    ]
+
+    // --- Panel order and colours ---
+
     // key -> colour, "" for the theme's; the shown keys, in panel order, live in orderModel.
     property var colours: ({})
 
@@ -90,11 +104,13 @@ KCM.SimpleKCM {
                 orderModel.append({"key": key});
             }
         });
+
         var map = {};
         (cfg_panelColors || []).forEach(entry => {
             var at = entry.indexOf("=");
             map[entry.slice(0, at)] = entry.slice(at + 1);
         });
+
         colours = map;
     }
 
@@ -104,16 +120,19 @@ KCM.SimpleKCM {
                 return i;
             }
         }
+
         return -1;
     }
 
     function setShown(key, on) {
         var at = shownAt(key);
+
         if (on && at < 0) {
             orderModel.append({"key": key});
         } else if (!on && at >= 0) {
             orderModel.remove(at, 1);
         }
+
         save();
     }
 
@@ -130,30 +149,27 @@ KCM.SimpleKCM {
         for (var i = 0; i < chipModel.items.count; i++) {
             items.push(chipModel.items.get(i).model.key);
         }
+
         var list = [];
         for (var key in colours) {
             if (colours[key] !== "") {
                 list.push(key + "=" + colours[key]);
             }
         }
+
         cfg_panelItems = items;
         cfg_panelColors = list;
     }
 
-    readonly property var profileDefaults: [
-        {"name": "low-power", "value": 28},
-        {"name": "balanced", "value": 31},
-        {"name": "performance", "value": 37},
-        {"name": "performance+", "value": 47}
-    ]
-
     // An unset or unknown separator is the default dot, as in the applet.
-    readonly property string separatorValue: ["·", "|", "/", "space"].indexOf(cfg_panelSeparator) >= 0
-        ? cfg_panelSeparator : "·"
+    readonly property string separatorValue:
+        ["·", "|", "/", "space"].indexOf(cfg_panelSeparator) >= 0 ? cfg_panelSeparator : "·"
 
     function separator() {
         return separatorValue === "space" ? "" : separatorValue;
     }
+
+    // --- Page layout ---
 
     ColorDialog {
         id: colorDialog
@@ -164,8 +180,8 @@ KCM.SimpleKCM {
         onAccepted: page.setColour(key, selectedColor.toString())
     }
 
-    // One column of readable width on the page's axis; every section is a title over a rule and
-    // every row inside is centred, so the page reads symmetric at any window width.
+    // One centred column of readable width: every row is centred, so the page stays symmetric
+    // at any window width.
     Item {
         implicitHeight: column.implicitHeight + Kirigami.Units.largeSpacing * 2
 
@@ -253,7 +269,9 @@ KCM.SimpleKCM {
                                 width: chipLabel.implicitWidth + Kirigami.Units.largeSpacing * 2
                                 height: chipLabel.implicitHeight + Kirigami.Units.smallSpacing * 2
                                 radius: height / 2
-                                color: dragArea.drag.active || dragArea.containsMouse ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25) : Kirigami.Theme.alternateBackgroundColor
+                                color: dragArea.drag.active || dragArea.containsMouse
+                                    ? Qt.alpha(Kirigami.Theme.highlightColor, 0.25)
+                                    : Kirigami.Theme.alternateBackgroundColor
                                 border.color: Qt.alpha(Kirigami.Theme.textColor, 0.15)
                                 Drag.active: dragArea.drag.active
                                 Drag.source: chip
@@ -283,6 +301,7 @@ KCM.SimpleKCM {
                                             page.setColour(slot.key, "");
                                             return;
                                         }
+
                                         colorDialog.key = slot.key;
                                         colorDialog.selectedColor = page.colours[slot.key] || Kirigami.Theme.textColor;
                                         colorDialog.open();
@@ -341,8 +360,8 @@ KCM.SimpleKCM {
                 }
 
                 Repeater {
-                    model: [{"text": "·", "value": "·"}, {"text": "|", "value": "|"}, {"text": "/", "value": "/"},
-                        {"text": i18n("space"), "value": "space"}]
+                    model: [{"text": "·", "value": "·"}, {"text": "|", "value": "|"},
+                        {"text": "/", "value": "/"}, {"text": i18n("space"), "value": "space"}]
 
                     delegate: QQC2.Button {
                         required property var modelData
@@ -452,17 +471,20 @@ KCM.SimpleKCM {
                 readonly property int high: 60
 
                 function xOf(celsius) {
-                    return targetSlider.leftPadding + (celsius - low) / (high - low) * targetSlider.availableWidth;
+                    var share = (celsius - low) / (high - low);
+                    return targetSlider.leftPadding + share * targetSlider.availableWidth;
                 }
 
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.largeSpacing
-                implicitHeight: valueLabel.implicitHeight + targetSlider.implicitHeight + marks.implicitHeight
+                implicitHeight: valueLabel.implicitHeight + targetSlider.implicitHeight
+                    + marks.implicitHeight
 
                 QQC2.Label {
                     id: valueLabel
 
-                    x: Math.max(0, Math.min(thermoScale.width - width, thermoScale.xOf(targetSlider.value) - width / 2))
+                    x: Math.max(0, Math.min(thermoScale.width - width,
+                        thermoScale.xOf(targetSlider.value) - width / 2))
                     text: i18n("performance+ %1 °C", targetSlider.value)
                     font.bold: true
                 }
@@ -537,6 +559,8 @@ KCM.SimpleKCM {
             }
         }
     }
+
+    // --- Components ---
 
     // One of several equal-width cells in a row, its content centred horizontally.
     component Cell: Item {

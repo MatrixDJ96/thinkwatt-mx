@@ -1,8 +1,6 @@
-// An active user of the wheel group sets the service's properties without a password, the
-// widget's service switch may start and stop thinkwatt-mx.service, its restart button may
-// restart thinkwatt-mx-kmods.service, which restarts the service with it, and its update
-// button may start thinkwatt-mx-update.service, which takes no argument; no other unit and no
-// other verb. Anyone else authenticates as an administrator, per the action's defaults.
+// An active wheel user sets the service's properties without a password and runs the applet's
+// three unit actions: its service switch, restart button and update button. No other unit or
+// verb; anyone else authenticates as an administrator, per the action's defaults.
 polkit.addRule(function(action, subject) {
     if (!subject.isInGroup("wheel") || !subject.active) {
         return polkit.Result.NOT_HANDLED;

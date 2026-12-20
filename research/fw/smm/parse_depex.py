@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Decode EFI dependency-expression (depex) bytecode into the GUID list it pushes."""
+"""Decode EFI dependency-expression (depex) files into their opcodes, one per line.
+
+Usage: parse_depex.py FILE...
+"""
 import sys
 import uuid
 
@@ -10,47 +13,40 @@ KNOWN = {
     "eb346b97-975f-4a9f-8b22-f8e92bb3d569": "EFI_SMM_CPU_PROTOCOL",
 }
 
-def guid_str(b16):
-    # EFI GUID on-disk: Data1(LE32) Data2(LE16) Data3(LE16) Data4(8 bytes as-is)
-    g = uuid.UUID(bytes_le=b16)
-    return str(g)
+PUSH = 0x02
+END = 0x08
+
+# The opcodes without an operand; PUSH carries a 16-byte GUID.
+OPCODES = {0x03: "AND", 0x04: "OR", 0x05: "NOT", 0x06: "TRUE", 0x07: "FALSE", END: "END",
+           0x09: "SOR"}
+
 
 def parse(path):
     with open(path, "rb") as f:
         data = f.read()
+
     i = 0
     guids = []
     ops = []
+
     while i < len(data):
         op = data[i]
-        if op == 0x02:  # PUSH
-            g = guid_str(data[i + 1:i + 17])
+
+        if op == PUSH:
+            g = str(uuid.UUID(bytes_le=data[i + 1:i + 17]))
             guids.append(g)
             ops.append(f"PUSH {g} ({KNOWN.get(g, 'unknown')})")
             i += 17
-        elif op in (0x03, 0x04):  # AND / OR
-            ops.append("AND" if op == 0x03 else "OR")
-            i += 1
-        elif op == 0x05:
-            ops.append("NOT")
-            i += 1
-        elif op == 0x06:
-            ops.append("TRUE")
-            i += 1
-        elif op == 0x07:
-            ops.append("FALSE")
-            i += 1
-        elif op == 0x08:
-            ops.append("END")
-            i += 1
+            continue
+
+        ops.append(OPCODES.get(op, f"??0x{op:02x}"))
+        i += 1
+
+        if op == END:
             break
-        elif op == 0x09:
-            ops.append("SOR")
-            i += 1
-        else:
-            ops.append(f"??0x{op:02x}")
-            i += 1
+
     return guids, ops
+
 
 if __name__ == "__main__":
     for path in sys.argv[1:]:
